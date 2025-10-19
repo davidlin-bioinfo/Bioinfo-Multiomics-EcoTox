@@ -1,0 +1,910 @@
+#0.Preparation
+## 0.1 Library
+```{r}
+library(mixOmics)
+library(VennDiagram)
+library(pheatmap)
+library(Rtsne)
+library(DESeq2)
+library(limma)
+library(impute)
+library(WGCNA)
+library(ggrepel)
+library(ggplot2)
+library(dplyr)
+
+library(AUC)
+library(WGCNA)
+library(plotly)
+
+```
+
+##0.2 Import data
+```{r}
+polar_neg_pqn_imputed_glog <- read.csv("polar_neg_pqn_imputed_glog.csv", header = T)
+polar_neg_pqn_imputed <- read.csv("polar_neg_pqn_imputed.csv", header = T)
+polar_pos_pqn_imputed_glog <- read.csv("polar_pos_pqn_imputed_glog.csv", header = T)
+polar_pos_pqn_imputed <- read.csv("polar_pos_pqn_imputed.csv", header = T)
+rna_norm_counts <- read.csv("rna_norm_counts.csv", header = T)
+rna_vst_counts <- read.csv("rna_vst_counts.csv", header = T)
+rna_raw_counts <- read.csv("rna_raw_counts.csv", header = T)
+sample_sheet <- read.csv("sample_sheet.csv", header = T)
+water_chemicals <- read.table("water_chemicals.tsv", header = T,sep = "\t")
+```
+
+#1.Data Visualisation&Exploration
+##1.0 Batch Effect
+```{r}
+# dds <- DESeqDataSetFromMatrix(countData = round(rna_raw_counts[,-1]),
+#                               colData = sample_sheet,,
+#                               design = ~ Site + Description)
+# # 归一化
+# rld <- rlog(dds, blind = TRUE)  # rlog 变换 (适用于小样本)
+# 
+# # PCA 绘图
+# pca_data <- plotPCA(rld, intgroup = c("Site", "Description"), returnData = TRUE)
+# ggplot(pca_data, aes(x = PC1, y = PC2, color = batch, shape = condition)) +
+#   geom_point(size = 3) +
+#   theme_minimal()
+
+```
+
+##1.1 Remove the first column
+```{r}
+polar_neg_pqn_imputed_glog <- polar_neg_pqn_imputed_glog[, -1]
+polar_neg_pqn_imputed <- polar_neg_pqn_imputed[, -1]
+```
+
+##1.2 Check missing values
+```{r}
+sum(is.na(polar_neg_pqn_imputed_glog))
+sum(is.na(polar_neg_pqn_imputed))
+```
+##1.3 Outliers-use glog data
+```{r}
+# 使用箱线图检测异常值
+boxplot(polar_neg_pqn_imputed_glog, main="Boxplot of Scaled Data")
+
+# 使用Z-score检测异常值
+z_scores <- scale(polar_neg_pqn_imputed_glog)
+outliers <- sum(abs(z_scores) > 3)
+print(outliers)
+```
+
+##1.4Check column names
+```{r}
+colnames_rna <- colnames(rna_norm_counts)
+colnames_neg <- colnames(polar_neg_pqn_imputed_glog)
+colnames_pos <- colnames(polar_pos_pqn_imputed_glog)
+
+# 比较列名是否一致
+identical(colnames_rna, colnames_neg)
+
+setdiff(colnames_rna, colnames_pos)
+```
+
+
+## 1.5 PCA-negative
+```{r}
+# 对数据进行转置，使得样本变成列，变量变成行
+polar_neg_pqn_imputed_glog_transposed <- t(polar_neg_pqn_imputed_glog[, -1])  # 去掉mz和质控品列
+
+# 执行 PCA
+pca_result <- prcomp(polar_neg_pqn_imputed_glog_transposed)
+
+# 提取样本列，忽略前7列（mz和质控品），从原始数据框中获取样本列名
+samples <- colnames(polar_neg_pqn_imputed_glog)[2:146]
+
+# Grouping - 根据质控品 (CK) 来将前6列定义为 Control，后续列为样本
+Group <- ifelse(grepl("^CK", samples), "Control", gsub("([A-Z]+[0-9]+).*", "\\1", samples))
+Shape <- ifelse(Group == "Control", "Control", gsub(".*([A-B]).*", "\\1", samples))  # 根据 Group 设置 Shape
+
+# 创建数据框，将 PCA 结果与分类信息合并
+pca_data <- data.frame(
+  PC1 = pca_result$x[, 1],  # PCA第一主成分
+  PC2 = pca_result$x[, 2],  # PCA第二主成分
+  Group = Group,
+  Shape = Shape
+)
+
+# 检查 pca_data 的维度，确保它的行数是正确的
+dim(pca_data)
+
+# 绘制 PCA 图，颜色按 Group 区分，形状按 Shape 区分
+ggplot(pca_data, aes(x = PC1, y = PC2, color = Group, shape = Shape)) +
+  geom_point(size = 4, alpha = 0.7) +  # 点的大小和透明度
+  scale_color_manual(values = c(
+                                "D01" = "red", "D02" = "blue", "D03" = "green", "D04" = "purple", 
+                                "D05" = "orange", "D06" = "pink", "D07" = "yellow", "D08" = "brown", 
+                                "D09" = "gray", "D10" = "cyan", "D11" = "magenta", "D12" = "black")) +  # 自定义颜色
+  scale_shape_manual(values = c("A" = 16, "B" = 17, "Control" = 15)) +  # A和B的不同形状，Control使用正方形
+  labs(title = "PCA of Negative_glog", x = "PC1", y = "PC2") +
+  theme_minimal() +
+  theme(legend.position = "right",  # 调整图例位置
+        legend.title = element_text(size = 12),  # 设置图例标题的字体大小
+        legend.text = element_text(size = 10))  # 设置图例文本的字体大小
+```
+## 1.5 PCA-positive
+```{r}
+# 对数据进行转置，使得样本变成列，变量变成行
+polar_pos_pqn_imputed_glog_transposed <- t(polar_pos_pqn_imputed_glog[, -c(1,2)])  # 去掉mz和质控品列
+
+# 执行 PCA
+pca_result <- prcomp(polar_pos_pqn_imputed_glog_transposed)
+
+# 提取样本列，忽略前7列（mz和质控品），从原始数据框中获取样本列名
+samples <- colnames(polar_pos_pqn_imputed_glog)[3:151]
+
+# Grouping - 根据质控品 (CK) 来将前6列定义为 Control，后续列为样本
+Group <- ifelse(grepl("^CK", samples), "Control", gsub("([A-Z]+[0-9]+).*", "\\1", samples))
+Shape <- ifelse(Group == "Control", "Control", gsub(".*([A-B]).*", "\\1", samples))  # 根据 Group 设置 Shape
+
+# 创建数据框，将 PCA 结果与分类信息合并
+pca_data <- data.frame(
+  PC1 = pca_result$x[, 1],  # PCA第一主成分
+  PC2 = pca_result$x[, 2],  # PCA第二主成分
+  Group = Group,
+  Shape = Shape
+)
+
+# 检查 pca_data 的维度，确保它的行数是正确的
+dim(pca_data)
+
+# 绘制 PCA 图，颜色按 Group 区分，形状按 Shape 区分
+ggplot(pca_data, aes(x = PC1, y = PC2, color = Group, shape = Shape)) +
+  geom_point(size = 4, alpha = 0.7) +  # 点的大小和透明度
+  scale_color_manual(values = c(
+                                "D01" = "red", "D02" = "blue", "D03" = "green", "D04" = "purple", 
+                                "D05" = "orange", "D06" = "pink", "D07" = "yellow", "D08" = "brown", 
+                                "D09" = "gray", "D10" = "cyan", "D11" = "magenta", "D12" = "black")) +  # 自定义颜色
+  scale_shape_manual(values = c("A" = 16, "B" = 17, "Control" = 15)) +  # A和B的不同形状，Control使用正方形
+  labs(title = "PCA of Positive ", x = "PC1", y = "PC2") +
+  theme_minimal() +
+  theme(legend.position = "right",  # 调整图例位置
+        legend.title = element_text(size = 12),  # 设置图例标题的字体大小
+        legend.text = element_text(size = 10))  # 设置图例文本的字体大小
+```
+## 1.6 Check the distribution of the data(Sum)
+```{r}
+
+# 计算每个样本的总和
+sample_sums <- rowSums(polar_neg_pqn_imputed_glog_transposed)
+
+# 确保样本名称（行名）存在
+sum_df <- data.frame(Sample = rownames(polar_neg_pqn_imputed_glog_transposed), Total_Abundance = sample_sums)
+
+# 检查数据
+head(sum_df)
+
+barplot(sum_df$Total_Abundance, 
+        names.arg = sum_df$Sample, 
+        las = 2,  # 旋转 x 轴标签，防止重叠
+        col = "skyblue", 
+        border = "black", 
+        main = "Total Metabolite Abundance per Sample", 
+        xlab = "Sample", 
+        ylab = "Total Abundance")
+```
+
+
+
+## 1.7 t-SNE
+```{r}
+
+
+tsne_result <- Rtsne(polar_pos_pqn_imputed_glog_transposed, dims = 2, perplexity = 30, verbose = TRUE, max_iter = 500)
+
+# 可视化结果
+plot(tsne_result$Y, col = rainbow(nrow(sample_sheet)), pch = 19, main = "t-SNE Visualization")
+
+text(tsne_result$Y[,1], tsne_result$Y[,2], labels = rownames(sample_sheet), cex = 0.7, pos = 3, col = "black")
+```
+
+```{r}
+# 假设 group_labels 是从 sample_sheet 中提取的 REF 或其他分组信息
+group_labels <- sample_sheet$REF  # 使用 REF 作为分组
+
+# 将 group_labels 转换为因子，这样每个分组有唯一的颜色
+group_labels_factor <- factor(group_labels)
+
+# 使用 rainbow() 为每个组分配颜色
+colors <- rainbow(length(unique(group_labels_factor)))[group_labels_factor]
+
+# 执行 t-SNE
+tsne_result <- Rtsne(polar_pos_pqn_imputed_glog_transposed, dims = 2, perplexity = 30, verbose = TRUE, max_iter = 500)
+
+# 可视化 t-SNE 结果，按 group_labels 着色
+plot(tsne_result$Y, 
+     col = colors,  # 使用手动分配的颜色
+     pch = 19, 
+     main = "t-SNE Visualization by Description", 
+     xlab = "t-SNE 1", ylab = "t-SNE 2")
+
+# 添加图例
+legend(x = max(tsne_result$Y[, 1]) * 0.9,  # 手动设置 x 坐标（靠近右侧）
+       y = max(tsne_result$Y[, 2]) * -0.3,  # 手动设置 y 坐标（靠近顶部）
+       legend = levels(group_labels_factor),  # 使用因子的级别作为图例
+       fill = rainbow(length(unique(group_labels_factor))),  # 设置对应的颜色
+       title = "REF", 
+       cex = 0.5,  # 进一步缩小图例字体大小
+       box.lwd = 0,  # 取消图例框线
+       bg = "white",  # 设置图例背景为白色
+       x.intersp = 0.5,  # 缩小图例项之间的水平间距
+       y.intersp = 0.8)  # 缩小图例项之间的垂直间距
+```
+
+
+## 1.8 Heatmap-water_chemicals
+```{r}
+rownames(water_chemicals) <- water_chemicals[, 1]
+data_cleaned <- water_chemicals[, -c(1, 2)]
+# 检查数据
+data_cleaned <- as.matrix(data_cleaned)  # 确保是数值矩阵
+data_cleaned[is.na(data_cleaned)] <- 0  # 替换缺失值
+data_cleaned[is.infinite(data_cleaned)] <- max(data_cleaned, na.rm = TRUE)  # 处理Inf
+data_cleaned <- data_cleaned[apply(data_cleaned, 1, var, na.rm = TRUE) != 0, ]  # 去掉方差为0的行
+
+
+# 重新绘制热图
+pheatmap(data_cleaned, 
+         cluster_cols = F,
+         scale = "row",  
+         clustering_distance_rows = "euclidean",  
+         clustering_distance_cols = "euclidean",  
+         clustering_method = "complete",  
+         show_rownames = TRUE,  
+         show_colnames = TRUE,  
+         fontsize_row = 8,  
+         fontsize_col = 8)
+```
+
+
+#2. Data Preprocessing
+## 2.1 Feature selection-positive-treatment
+
+```{r}
+rownames(sample_sheet) <- sample_sheet[,1]#将第一列作为行名,以防后面标注不清楚
+
+# 示例数据
+rownames(polar_pos_pqn_imputed_glog) <- polar_pos_pqn_imputed_glog[, 1]
+X <- t(polar_pos_pqn_imputed_glog[, -c(1,2)])# 代谢物数据
+Y <- factor(sample_sheet[!(rownames(sample_sheet) %in% c("D01B4")), ]$REF) 
+# 运行 sPLS-DA
+result_pos <- splsda(X, Y, ncomp = 2, keepX = c(10, 10))  # ncomp: 潜在变量数量，keepX: 每组分选择的特征数
+
+# 查看选择的特征
+selected_features_pos <- selectVar(result_pos, comp = 1)$name  # 提取第一组分的特征
+print(selected_features_pos)
+
+
+# 画特征重要性图
+plotLoadings(result_pos, comp = 1)
+plotIndiv(result_pos, comp = c(1,2), ellipse = TRUE, legend = TRUE)
+```
+## 2.2 Feature selection-negative-treatment
+```{r}
+# 示例数据
+rownames(polar_neg_pqn_imputed_glog) <- polar_neg_pqn_imputed_glog[, 1]
+X <- t(polar_neg_pqn_imputed_glog[, -1])# 代谢物数据
+Y <- factor(sample_sheet[!(rownames(sample_sheet) %in% c("D06A2", "D07A3", "D06B3", "D08B1", "D10B4")), ]$REF) 
+```
+
+```{r}
+# 运行 sPLS-DA
+result_neg <- splsda(X, Y, ncomp = 2, keepX = c(10, 10))  # ncomp: 潜在变量数量，keepX: 每组分选择的特征数
+
+# 查看选择的特征
+selected_features_neg <- selectVar(result_neg, comp = 1)$name  # 提取第一组分的特征
+print(selected_features_neg)
+
+
+# 画特征重要性图
+plotLoadings(result_neg, comp = 1)
+plotIndiv(result_neg, comp = c(1,2), ellipse = TRUE, legend = TRUE)
+```
+
+
+
+### 2.2.1 Venn diagram
+```{r}
+library(VennDiagram)
+library(grid)
+
+# 定义 4 组数据
+Site_neg <- c("273", "236", "343", "203", "203",
+              "411", "329", "344", "318", "380")
+
+Site_pos <- c("182", "184", "183", "200", "201",
+              "186", "214", "206", "218", "285")
+
+Conc_neg <- c("329", "248", "258", "260", "232",
+              "236", "234", "274", "208", "237")
+
+Conc_pos <- c("320", "170", "260", "156", "152",
+              "138", "274", "173", "149", "155")
+
+# 计算交集的大小
+n12   <- length(intersect(Site_neg, Site_pos))   # Site-Neg ∩ Site-Pos
+n13   <- length(intersect(Site_neg, Conc_neg))   # Site-Neg ∩ Conc-Neg
+n14   <- length(intersect(Site_neg, Conc_pos))   # Site-Neg ∩ Conc-Pos
+n23   <- length(intersect(Site_pos, Conc_neg))   # Site-Pos ∩ Conc-Neg
+n24   <- length(intersect(Site_pos, Conc_pos))   # Site-Pos ∩ Conc-Pos
+n34   <- length(intersect(Conc_neg, Conc_pos))   # Conc-Neg ∩ Conc-Pos
+n123  <- length(Reduce(intersect, list(Site_neg, Site_pos, Conc_neg)))  # 3组交集
+n124  <- length(Reduce(intersect, list(Site_neg, Site_pos, Conc_pos)))
+n134  <- length(Reduce(intersect, list(Site_neg, Conc_neg, Conc_pos)))
+n234  <- length(Reduce(intersect, list(Site_pos, Conc_neg, Conc_pos)))
+n1234 <- length(Reduce(intersect, list(Site_neg, Site_pos, Conc_neg, Conc_pos)))  # 4 组全交集
+
+# 绘制四集合维恩图
+venn.plot <- draw.quad.venn(
+  area1 = length(Site_neg),
+  area2 = length(Site_pos),
+  area3 = length(Conc_neg),
+  area4 = length(Conc_pos),
+  n12 = n12, n13 = n13, n14 = n14, 
+  n23 = n23, n24 = n24, n34 = n34, 
+  n123 = n123, n124 = n124, n134 = n134, n234 = n234, 
+  n1234 = n1234,
+  category = c("Site-Neg", "Site-Pos", "Conc-Neg", "Conc-Pos"),
+  fill = c("red", "blue", "green", "purple"),  # 颜色
+  alpha = 0.5,
+  lty = "dashed",
+  cex = 2, cat.cex = 1.5,
+  margin = 0.1
+)
+
+grid.draw(venn.plot)
+
+```
+
+
+
+#3. DGE Analysis
+##3.0 Mapping ID
+```{r}
+# read target IDs
+# df <- read.csv("../data/rna_norm_counts.csv", header = T, row.names = 1, check.names = F)
+df <- read.csv('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/V1/polar_neg_pqn_imputed_glog.csv', header = T, row.names = 1, check.names = F)
+
+ids <- row.names(df)
+length(ids)
+
+
+# load mapping files
+# id.maps <- read.csv("../annotations/rna_dma_to_dpx_mappings.tsv", header = F, row.names = 1, sep = '\t', stringsAsFactors = F)
+id.maps <- read.csv("/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/RawData/Annotations/polar_neg_pkl_to_kegg_annotations.tsv", header = F, row.names = 1, sep = '\t', stringsAsFactors = F)
+
+dim(id.maps)
+head(id.maps)
+
+
+# mapping
+id.maps.matched <- subset(id.maps, row.names(id.maps) %in% ids)
+id.maps.matched <- id.maps.matched[id.maps.matched$V3 != '',]
+dim(id.maps.matched)
+
+mapped.ids <- unique(unlist(strsplit(id.maps.matched$V3, split = ';')))
+length(mapped.ids)
+
+
+# save to file
+writeLines(mapped.ids, '/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/RawData/Annotations/data/polar_pos_pqn_imputed_glog_kegg_ids.csv')
+```
+
+##3.1 limma-metebolites-pos
+```{r}
+design <- model.matrix(~0 + factor(sample_sheet$REF))
+rownames(design) <- sample_sheet$SampleID
+colnames(design) <- levels(factor(sample_sheet$REF))
+colnames(design) <- c("x10", "x1", "Control")
+
+#remove columns
+design <- design[!rownames(design) %in% "D01B4", ]
+
+
+# 定义对比
+# Make compare matrix
+contrast_matrix <- makeContrasts(
+  Treatment_10x_vs_Control = x10 - Control,  # 10x 处理组 vs 对照组
+  Treatment_1x_vs_Control = x1 - Control,    # 1x 处理组 vs 对照组
+  Treatment_10x_vs_1x = x10 - x1,          # 10x 处理组 vs 1x 处理组
+  levels = design
+)
+
+# 拟合对比
+fit <- lmFit(polar_pos_pqn_imputed_glog[, -c(1,2)], design)
+fit2 <- contrasts.fit(fit, contrast_matrix)
+fit3 <- eBayes(fit2)
+
+# 提取差异表达结果
+results_10x_vs_Control <- topTable(fit3, coef="Treatment_10x_vs_Control", number=Inf, adjust.method="BH", p.value=0.05, lfc=0.5)
+results_1x_vs_Control <- topTable(fit3, coef="Treatment_1x_vs_Control", number=Inf, adjust.method="BH", p.value=0.05, lfc=0.5)
+results_10x_vs_1x <- topTable(fit3, coef="Treatment_10x_vs_1x", number=Inf, adjust.method="BH", p.value=0.05, lfc=0.5)
+
+# 查看结果
+print(results_10x_vs_Control)
+print(results_1x_vs_Control)
+print(results_10x_vs_1x)
+
+table_all <- topTable(fit3, coef="Treatment_1x_vs_Control", number=Inf, adjust.method="BH")
+#table_all <- topTable(fit3, coef="Treatment_10x_vs_Control", number=Inf, adjust.method="BH")
+```
+
+```{r}
+table_all <- table_all[order(table_all$adj.P.Val), ] # order DEGs in order of adjusted p-value 
+allDEGS <- as.data.frame(table_all) # store all DEGs in a dataframe 
+allDEGS$ID <- rownames(allDEGS) # add ID column
+
+allDEGS$Regulation <- ifelse(allDEGS$logFC>0.5 & allDEGS$adj.P.Val<0.05, "upregulated", ifelse(allDEGS$logFC<(-0.5) & allDEGS$adj.P.Val<0.05, "downregulated", "not differentially expressed"))
+# ORDER DEGS BY INCREASING P-VALUE (DECREASING SIGNIFICANCE)
+allDEGS <- allDEGS[order(allDEGS$adj.P.Val), ]
+# ASSIGN GENE SYMBOL LABEL TO TOP 15 DEGS ONLY FOR VOLCANO PLOT LABELLING
+allDEGS$DElabel <- ifelse(seq_len(nrow(allDEGS)) <= 15, allDEGS$ID, "")
+
+```
+
+```{r}
+ggplot(data=allDEGS, aes(x=logFC, y=-log10(adj.P.Val), colour=Regulation, label=DElabel)) +
+  geom_point(size=1, alpha=0.8) + # PLOTS SCATTERPLOT OF POINTS
+  geom_text(aes(x=1.75, y=7.5), label="logFC>0.5", colour="red", size=3, alpha=0.8) + # ADDS LABEL FOR UPREGULATED THRESHOLD LINE
+  geom_text(aes(x=-1.75, y=7.5), label="logFC<-0.5", colour="blue", size=3, alpha=0.8) + # ADDS LABEL FOR DOWNREGULATED THRESHOLD LINE
+  geom_text(aes(x=2.5, y=3), label="adj.P.Val<0.05", colour="black", size=3, alpha=0.8) +# ADDS LABEL FOR SIGNIFICANCE THRESHOLD LINE
+  geom_vline(xintercept=-0.5, colour="blue", linetype="dashed", alpha=0.5) + 
+  geom_vline(xintercept=0.5, colour="red", linetype="dashed", alpha=0.5) + 
+  geom_hline(yintercept=(-log10(0.05)), colour="black", linetype="dashed", alpha=0.5) + # PLOT SIGNIFICANCE(p>0.01) THRESHOLD LINE
+  geom_text_repel(aes(label=DElabel), size=2.5, max.overlaps=15, colour="black") +
+  scale_color_manual(values = c("upregulated"="red", "downregulated"="blue")) +
+  labs(x="log2 Fold Change", # X-AXIS LABEL
+       y="-log10 Adjusted P-Value",# Y-AXIS LABEL
+       colour="Gene Regulation") + # COLOUR SCALE LEGEND LABEL
+  theme_classic() + # SETTING THEME
+  coord_cartesian(ylim = c(0,15)) + # MANUALLY SET Y-AXIS SCALE
+  theme(axis.line = element_line(colour="black"),  # COLOUR AXIS LINES ...
+        legend.box.background = element_rect(colour="black"), # & LEGEND BOX
+        legend.text = element_text(size=8), # SIZE LEGEND TEXT ...
+        legend.title = element_text(size=8, face="bold"), # & LEGEND TITLE
+        legend.direction = "vertical")# ENSURE LEGEND IS A VERTICAL LISTR POINTS BY DIFFERENTIAL EXPRESSION
+  labs(x="log2 Fold Change", # X-AXIS LABEL
+       y="-log10 Adjusted P-Value", # Y-AXIS LABEL
+       colour="Gene Regulation") + 
+  theme_classic() + 
+  coord_cartesian(xlim = c(-3,3), ylim = c(0,8)) + 
+  theme(axis.line = element_line(colour="black"), 
+        legend.box.background = element_rect(colour="black"), 
+        legend.text = element_text(size=8),
+        legend.title = element_text(size=8, face="bold"), 
+        legend.direction = "vertical",
+        ) 
+```
+
+```{r}
+DEMs_10x <- allDEGS %>% 
+  filter(abs(logFC) > 0.5 & adj.P.Val < 0.05)
+
+write.csv(DEMs_10x, "DEMs_10x.csv", row.names = T)
+```
+
+
+##3.2 limma-metebolites-neg
+```{r}
+design <- model.matrix(~0 + factor(sample_sheet$REF))
+rownames(design) <- sample_sheet$SampleID
+colnames(design) <- levels(factor(sample_sheet$REF))
+colnames(design) <- c("x10", "x1", "Control")
+
+#remove columns
+design <- design[!rownames(design) %in% c("D06A2", "D07A3", "D06B3", "D08B1", "D10B4"), ]
+
+
+# 定义对比
+# Make compare matrix
+contrast_matrix <- makeContrasts(
+  Treatment_10x_vs_Control = x10 - Control,  # 10x 处理组 vs 对照组
+  Treatment_1x_vs_Control = x1 - Control,    # 1x 处理组 vs 对照组
+  Treatment_10x_vs_1x = x10 - x1,          # 10x 处理组 vs 1x 处理组
+  levels = design
+)
+
+# 拟合对比
+fit <- lmFit(polar_neg_pqn_imputed_glog[, -1], design)
+fit2 <- contrasts.fit(fit, contrast_matrix)
+fit3 <- eBayes(fit2)
+
+# 提取差异表达结果
+results_10x_vs_Control <- topTable(fit3, coef="Treatment_10x_vs_Control", number=Inf, adjust.method="BH", p.value=0.05, lfc=0.5)
+results_1x_vs_Control <- topTable(fit3, coef="Treatment_1x_vs_Control", number=Inf, adjust.method="BH", p.value=0.05, lfc=0.5)
+results_10x_vs_1x <- topTable(fit3, coef="Treatment_10x_vs_1x", number=Inf, adjust.method="BH", p.value=0.05, lfc=0.5)
+
+# 查看结果
+print(results_10x_vs_Control)
+print(results_1x_vs_Control)
+print(results_10x_vs_1x)
+
+table_all <- topTable(fit3, coef="Treatment_1x_vs_Control", number=Inf, adjust.method="BH")
+table_all_10 <- topTable(fit3, coef="Treatment_10x_vs_Control", number=Inf, adjust.method="BH")
+
+table_all <- table_all[order(table_all$adj.P.Val), ] # order DEGs in order of adjusted p-value 
+allDEGS <- as.data.frame(table_all) # store all DEGs in a dataframe 
+allDEGS$ID <- rownames(allDEGS) # add ID column
+
+allDEGS$Regulation <- ifelse(allDEGS$logFC>0.5 & allDEGS$adj.P.Val<0.05, "upregulated", ifelse(allDEGS$logFC<(-0.5) & allDEGS$adj.P.Val<0.05, "downregulated", "not differentially expressed"))
+# ORDER DEGS BY INCREASING P-VALUE (DECREASING SIGNIFICANCE)
+allDEGS <- allDEGS[order(allDEGS$adj.P.Val), ]
+# ASSIGN GENE SYMBOL LABEL TO TOP 15 DEGS ONLY FOR VOLCANO PLOT LABELLING
+allDEGS$DElabel <- ifelse(seq_len(nrow(allDEGS)) <= 15, allDEGS$ID, "")
+
+allDEGS$Regulation <- ifelse(allDEGS$logFC>0.5 & allDEGS$adj.P.Val<0.05, "upregulated", ifelse(allDEGS$logFC<(-0.5) & allDEGS$adj.P.Val<0.05, "downregulated", "not differentially expressed"))
+
+ggplot(data=allDEGS, aes(x=logFC, y=-log10(adj.P.Val), colour=Regulation, label=DElabel)) +
+  geom_point(size=1, alpha=0.8) + # PLOTS SCATTERPLOT OF POINTS
+  geom_text(aes(x=1.75, y=7.5), label="logFC>0.5", colour="red", size=3, alpha=0.8) + # ADDS LABEL FOR UPREGULATED THRESHOLD LINE
+  geom_text(aes(x=-1.75, y=7.5), label="logFC<-0.5", colour="blue", size=3, alpha=0.8) + # ADDS LABEL FOR DOWNREGULATED THRESHOLD LINE
+  geom_text(aes(x=2.5, y=3), label="adj.P.Val<0.05", colour="black", size=3, alpha=0.8) +# ADDS LABEL FOR SIGNIFICANCE THRESHOLD LINE
+  geom_vline(xintercept=-0.5, colour="blue", linetype="dashed", alpha=0.5) + 
+  geom_vline(xintercept=0.5, colour="red", linetype="dashed", alpha=0.5) + 
+  geom_hline(yintercept=(-log10(0.05)), colour="black", linetype="dashed", alpha=0.5) + # PLOT SIGNIFICANCE(p>0.01) THRESHOLD LINE
+  geom_text_repel(aes(label=DElabel), size=2.5, max.overlaps=15, colour="black") +
+  scale_color_manual(values = c("upregulated"="red", "downregulated"="blue")) +
+  labs(x="log2 Fold Change", # X-AXIS LABEL
+       y="-log10 Adjusted P-Value",# Y-AXIS LABEL
+       colour="Gene Regulation") + # COLOUR SCALE LEGEND LABEL
+  theme_classic() + # SETTING THEME
+  coord_cartesian(ylim = c(0,15)) + # MANUALLY SET Y-AXIS SCALE
+  theme(axis.line = element_line(colour="black"),  # COLOUR AXIS LINES ...
+        legend.box.background = element_rect(colour="black"), # & LEGEND BOX
+        legend.text = element_text(size=8), # SIZE LEGEND TEXT ...
+        legend.title = element_text(size=8, face="bold"), # & LEGEND TITLE
+        legend.direction = "vertical")# ENSURE LEGEND IS A VERTICAL LISTR POINTS BY DIFFERENTIAL EXPRESSION
+  labs(x="log2 Fold Change", # X-AXIS LABEL
+       y="-log10 Adjusted P-Value", # Y-AXIS LABEL
+       colour="Gene Regulation") + 
+  theme_classic() + 
+  coord_cartesian(xlim = c(-3,3), ylim = c(0,8)) + 
+  theme(axis.line = element_line(colour="black"), 
+        legend.box.background = element_rect(colour="black"), 
+        legend.text = element_text(size=8),
+        legend.title = element_text(size=8, face="bold"), 
+        legend.direction = "vertical") 
+```
+
+```{r}
+DEMs_1x_neg <- allDEGS %>% 
+  filter(abs(logFC) > 0.5 & adj.P.Val < 0.05)
+
+write.csv(DEMs_1x_neg, "DEMs_1x_neg.csv", row.names = T)
+```
+
+##3.3 ID mapping- need to use different input file
+```{r}
+# read target IDs
+df <- read.csv('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/V1/output/metabolite_data_B_bootstrapped_pos.csv', header = T, row.names = 1, check.names = F)
+rownames(df) <- gsub("\\.", "_", rownames(df))
+
+ids <- row.names(df)
+length(ids)
+
+
+# load mapping files
+# id.maps <- read.csv("../annotations/rna_dma_to_dpx_mappings.tsv", header = F, row.names = 1, sep = '\t', stringsAsFactors = F)
+id.maps <- read.csv("/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/RawData/Annotations/polar_pos_pkl_to_kegg_annotations.tsv", header = F, row.names = 1, sep = '\t', stringsAsFactors = F)
+
+
+
+# mapping
+id.maps.matched <- subset(id.maps, row.names(id.maps) %in% ids)
+id.maps.matched <- id.maps.matched[id.maps.matched$V3 != '',]
+dim(id.maps.matched)
+
+mapped.ids <- unique(unlist(strsplit(id.maps.matched$V3, split = ';')))
+length(mapped.ids)
+
+
+# save to file
+writeLines(mapped.ids, '/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/V1/output/b_pos.txt')
+
+
+```
+
+Find the common genes between the two datasets
+```{r}
+# read the two datasets
+DEMs_10x_neg_mapped <- readLines('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/V1/output/DEMs_pos_10_mapped.txt')
+DEMs_1x_neg_mapped <- readLines('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/V1/output/DEMs_pos_1_mapped.txt')
+
+# find the common genes
+common_genes <- intersect(DEMs_10x_neg_mapped, DEMs_1x_neg_mapped)
+writeLines(common_genes, '/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/V1/output/DEMs_pos_mapped.txt')
+```
+
+
+
+#4. Feature selection
+##4.1iRF-Feature selection
+```{r}
+meta_data <- sample_sheet[, -1]
+data_matrix <- read.csv('DEMs_1x_neg.csv', sep = ',')
+rownames(data_matrix) <- data_matrix[[1]]
+data_matrix <- data_matrix[,-1]
+data_matrix <- t(data_matrix)
+
+# Convert to data frame if necessary
+X <- as.data.frame(data_matrix)
+Y <- meta_data$REF
+
+# prepare inputs
+X <- X[Y != '1x',] # remove 1x,
+print(Y != '1x')
+Y <- Y[Y != '1x']
+Y <- as.factor(Y) # remove control
+Y <- as.factor(as.numeric(relevel(Y, 'Control'))-1) # set Control as the baseline
+print(Y)
+
+n <- dim(X)[1] # number of rows
+p <- dim(X)[2] # num of columns
+
+
+# split training-testing set
+train.id <- sample(1:n, size = 8*round(n/10))
+test.id <- setdiff(1:n, train.id)
+
+
+# fit iRF without interaction importance estimation
+sel.prob <- rep(1/p, p)
+
+#X[!complete.cases(X),]
+
+print(head(X[train.id,]))
+print(head(Y[train.id]))
+
+if (any(is.na(X)) || any(is.na(Y))) {
+  stop("There are missing values in X or Y!")
+}
+
+fit <- iRF(
+  x = X[train.id,],  # Training data (features)
+  y = Y[train.id],   # Training labels
+  xtest = X[test.id,],  # Test data (features)
+  ytest = Y[test.id],   # Test labels
+  n.iter = 20,  # Number of iterations for iRF
+  iter.return = 1:5,  # Return results for all 5 iterations
+  n.core = 4  # Use 4 cores for parallel computation
+)
+
+
+# plot ROC/AUC
+rf <- fit$rf.list
+
+plot(0:1, 0:1, type = 'l', lty = 2, xlab = 'FPR', ylab = 'TPR', main = 'ROC Curve')
+for (iter in 1:20){
+  cat(paste('iter = ', iter, ':: '))
+  roc.info <- roc(rf[[iter]]$test$votes[,2], Y[test.id])
+  lines(roc.info$fpr, roc.info$tpr, type = 'l', col = iter, lwd = 2)
+  cat(paste('AUROC: ', round(100*auc(roc.info), 2), '%\n', sep = ''))
+}
+legend('bottomright', legend=paste('iter:', 1:iter), col=1:iter, lwd=2, bty='n')
+
+
+# plot feature weights
+par(mfrow = c(1,5))
+for (iter in 1:20){
+  varImpPlot(rf[[iter]], n.var = 100, main = paste('Variable Importance (iter:', iter, ')')) 
+}
+
+
+# Initialise an empty data frame to store the importance scores across iterations
+importance_scores <- data.frame()
+
+# oop over each iteration and extract the mean decrease Gini (feature importance)
+for (iter in 1:20) {  # Adjust the number of iterations based on your model
+  # Extract the feature importance (mean decrease Gini) from the current iteration
+  imp <- fit$rf[[iter]]$importance  # Extract importance scores for the current iteration
+  
+  # Create a data frame of gene names and their importance scores
+  imp_df <- data.frame(Gene = rownames(imp), Mean_Decrease_Gini = imp[, 1])
+  
+  # Add iteration info to the data frame
+  imp_df$Iteration <- iter
+  
+  # Append this iteration's importance scores to the overall data frame
+  importance_scores <- rbind(importance_scores, imp_df)
+}
+
+# now, calculate the mean of the Mean Decrease Gini for each gene across all iterations
+importance_summary <- aggregate(Mean_Decrease_Gini ~ Gene, data = importance_scores, FUN = mean)
+
+# sort the genes based on the mean decrease Gini score in descending order
+importance_summary <- importance_summary[order(-importance_summary$Mean_Decrease_Gini), ]
+
+# save the result to a CSV file
+write.csv(importance_summary, file = "genes_mean_decrease_gini_10x.csv", row.names = FALSE)
+
+#pprint a message confirming the saved file
+cat("The genes and their mean decrease Gini scores have been saved to 'genes_mean_decrease_gini.csv'.\n")
+```
+
+#5.
+##5.1 WGCNA
+```{r}
+# allow multi-threading within WGCNA
+# skip this line if you run RStudio or other third-party R environments
+#enableWGCNAThreads()
+
+data <- read.csv('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/SharedData/final_raw_counts.csv', header = T,sep = ",")
+rownames(data) <- data[, 1]
+data <- data[, -c(1:4)]
+dim(data)
+
+
+# search soft-thresholding powers
+powers = 2:20
+sft = pickSoftThreshold(data, powerVector = powers, verbose = 5)
+
+# plot the results
+sizeGrWindow(9, 5)
+par(mfrow = c(1,2))
+# Scale-free topology fit index as a function of the soft-thresholding power
+plot(sft$fitIndices[,1], -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     xlab = 'Soft Threshold (power)', ylab = 'Scale Free Topology Model Fit,signed R^2', type = 'n',
+     main = paste('Scale independence'));
+text(sft$fitIndices[,1], -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     labels = powers, cex = 0.9, col = 'red');
+abline(h = 0.90, col = 'red')
+# Mean connectivity as a function of the soft-thresholding power
+plot(sft$fitIndices[,1], sft$fitIndices[,5],
+     xlab = 'Soft Threshold (power)', ylab = 'Mean Connectivity', type = 'n',
+     main = paste('Mean connectivity'))
+text(sft$fitIndices[,1], sft$fitIndices[,5], labels = powers, cex = 0.9, col = 'red')
+
+
+# apply soft-thresholding
+softPower = 4
+adjacency = adjacency(data, power = softPower)
+
+
+# create topological overlap matrix
+TOM = TOMsimilarity(adjacency)
+dissTOM = 1-TOM
+
+
+# hierarchical clustering for community detection
+geneTree = hclust(as.dist(dissTOM), method = 'average')
+dynamicMods = cutreeDynamic(dendro = geneTree, distM = dissTOM,
+                            deepSplit = 2, pamRespectsDendro = FALSE,
+                            minClusterSize = 20)
+moduleColors = labels2colors(dynamicMods)
+summary(as.factor(moduleColors))
+
+# plot the results
+sizeGrWindow(12,9)
+plotDendroAndColors(geneTree, moduleColors, 'Dynamic Tree Cut',
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05,
+                    main = "Gene dendrogram and module colors")
+
+
+# calculate eigengenes
+MEList = moduleEigengenes(data, colors = moduleColors)
+MEs = MEList$eigengenes
+
+# cluster module eigengenes
+MEDiss = 1-cor(MEs);
+METree = hclust(as.dist(MEDiss), method = "average");
+
+sizeGrWindow(7, 6)
+plot(METree, main = "Clustering of module eigengenes", xlab = "", sub = "")
+
+
+# correlate eigengenes with labels
+conds <- lapply(sample_sheet[,-1], function(x) as.numeric(as.factor(x)))
+conds = as.data.frame(conds, row.names = row.names(ds$meta.data))
+
+moduleTraitCor = cor(MEs, conds, use = "p")
+moduleTraitPvalue = corPvalueStudent(moduleTraitCor, nrow(data))
+
+# plot the results
+sizeGrWindow(10,6)
+textMatrix =  paste(signif(moduleTraitCor, 2), "\n(",
+                    signif(moduleTraitPvalue, 1), ")", sep = "");
+dim(textMatrix) = dim(moduleTraitCor)
+par(mar = c(6, 8.5, 3, 3));
+labeledHeatmap(Matrix = moduleTraitCor,
+               xLabels = names(conds),
+               yLabels = names(MEs),
+               ySymbols = names(MEs),
+               colorLabels = FALSE,
+               colors = blueWhiteRed(50),
+               textMatrix = textMatrix,
+               setStdMargins = FALSE,
+               cex.text = 0.5,
+               zlim = c(-1,1),
+               main = paste("Module-trait relationships"))
+
+
+# export to cytoscape 
+modules = c('pink', 'red') # select to modules of interest
+probes = colnames(data)
+inModule = is.finite(match(moduleColors, modules))
+modProbes = probes[inModule]
+modTOM = 1 - dissTOM[inModule, inModule]
+dimnames(modTOM) = list(modProbes, modProbes)
+efname = paste('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/Demo', paste(modules, collapse = '-'), '_edges.txt', sep = '')
+nfname = paste('/Users/davidlin/Desktop/Course/Project/M5JamboreeG6/Demo', paste(modules, collapse = '-'), '_nodes.txt', sep = '')
+
+exportNetworkToCytoscape(modTOM,
+                         edgeFile = efname,
+                         nodeFile = nfname,
+                         weighted = TRUE, threshold = 0.25, 
+                         nodeNames = modProbes,
+                         nodeAttr = moduleColors[inModule])
+
+```
+#6.
+##6.1RGCCA
+```{r}
+library(RGCCA)
+library(ggplot2)
+library(plotly)
+source('fileio.R')
+
+# 获取共享的样本ID
+shared.ids <- intersect(intersect(row.names(rna.ds$data.matrix), row.names(polar.ds$data.matrix)), row.names(neg.ds$data.matrix))
+
+# 构建数据列表
+A <- list(
+  rna.ds$data.matrix[shared.ids,],
+  polar.ds$data.matrix[shared.ids,],
+  neg.ds$data.matrix[shared.ids,]
+)
+
+# 数据标准化
+A <- lapply(A, scale)
+
+# 定义连接矩阵C
+C <- matrix(c(0, 1, 1,
+              1, 0, 1,
+              1, 1, 0), nrow = 3, byrow = TRUE)
+
+# 使用RGCCA进行分析
+cca.res <- rgcca(A, C, tau = c(1, 1, 1), ncomp = c(2, 2, 2), scale = FALSE, verbose = FALSE)
+cca.res$AVE
+
+# 如果使用的是旧版本的RGCCA（SGCCA）
+# cca.res <- sgcca(A, C, c1 = c(0.2, 0.2, 0.2), ncomp = c(2, 2, 2), scale = FALSE, verbose = FALSE)
+
+# 如果使用的是新版本的RGCCA
+# cca.res <- rgcca(A, C, sparsity = c(0.2, 0.2, 0.2), ncomp = c(2, 2, 2), scale = FALSE, verbose = FALSE)
+
+# 查看每个数据集中选择的特征数量
+lapply(cca.res$a, function(x) colSums(x != 0))
+```
+##6.2RGCCA-plot
+```{r}
+# 定义因子绘图函数
+factor.plot <- function(y1, y2, conds, title = 'Factor plot') {
+  df <- data.frame(datablock1 = y1, datablock2 = y2, colFactor = conds)
+  p <- ggplot(df, aes(datablock1, datablock2)) + 
+    geom_vline(xintercept = 0) + 
+    geom_hline(yintercept = 0) + 
+    ggtitle(title) + 
+    geom_text(aes(colour = colFactor, label = rownames(df)), vjust = 0, nudge_y = 0.03, size = 3) + 
+    theme(legend.position = 'bottom', legend.box = 'horizontal', legend.title = element_blank())
+  return(p)
+}
+
+# 根据REF分组绘图
+group <- rna.ds$meta.data[shared.ids,]$REF
+p <- factor.plot(cca.res$Y[[1]][, 1], cca.res$Y[[2]][, 1], group, title = 'Factor plot by REF')
+ggplotly(p)
+
+# 根据Site分组绘图
+group <- rna.ds$meta.data[shared.ids,]$Site
+p <- factor.plot(cca.res$Y[[1]][, 2], cca.res$Y[[2]][, 2], group, title = 'Factor plot by Site')
+ggplotly(p)
+```
+
+
+```{r}
+water_chemicals <- water_chemicals[,-c(1,2)]
+```
+
